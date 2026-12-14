@@ -386,3 +386,22 @@ describe('Supabase browser bridge stays removed', () => {
         }
     });
 });
+
+describe('client submission flow', () => {
+    const fs = require('node:fs');
+    const appSrc = stripComments(fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8'));
+
+    test('client form never calls removed POST /generate route', () => {
+        assert.doesNotMatch(appSrc, /fetch\(\s*['"]\/generate['"]/);
+    });
+
+    test('client form submits to /api/submissions', () => {
+        assert.match(appSrc, /fetch\(\s*['"]\/api\/submissions['"]/);
+    });
+
+    test('unauthenticated visitors are redirected to /login before filling out the form', () => {
+        const checkAuthMatch = appSrc.match(/async function checkAuth\(\)\s*\{[\s\S]*?\}\)\(\);/);
+        assert.ok(checkAuthMatch, 'checkAuth IIFE should exist in public/app.js');
+        assert.match(checkAuthMatch[0], /window\.location\.href\s*=\s*['"]\/login['"]/);
+    });
+});

@@ -34,24 +34,32 @@ function csrfToken() {
 }
 
 // The session cookie is sent automatically and cannot be read by script, so
-// rather than inspect a stored token we just ask the server who we are. A 401
-// simply means anonymous, which this page allows.
+// we ask the server who we are. Submitting requires an authenticated session
+// (POST /api/submissions), so redirect anonymous visitors to /login immediately
+// before they spend time filling out all 12 steps.
 (async function checkAuth() {
     try {
         const resp = await fetch('/api/auth/me', { credentials: 'same-origin' });
-        if (!resp.ok) return; // anonymous is fine
-        const data = await resp.json();
-        if (data.user) {
-            isLoggedIn = true;
-            currentUser = data.user;
-            if (data.user.role === 'admin') {
-                window.location.href = '/admin';
-                return;
-            }
-            document.getElementById('headerUser').textContent = data.user.name;
-            document.getElementById('logoutBtn').style.display = 'inline-flex';
+        if (!resp.ok) {
+            window.location.href = '/login';
+            return;
         }
-    } catch (e) { /* anonymous is fine */ }
+        const data = await resp.json();
+        if (!data.user) {
+            window.location.href = '/login';
+            return;
+        }
+        isLoggedIn = true;
+        currentUser = data.user;
+        if (data.user.role === 'admin') {
+            window.location.href = '/admin';
+            return;
+        }
+        document.getElementById('headerUser').textContent = data.user.name;
+        document.getElementById('logoutBtn').style.display = 'inline-flex';
+    } catch (e) {
+        window.location.href = '/login';
+    }
 })();
 
 // Must round-trip to the server: an HttpOnly cookie cannot be cleared by script,
@@ -685,9 +693,11 @@ function onPropertyTypeChange(id) {
     const apnLabel = document.getElementById(`prop-apn-label-${id}`);
     const manualToggle = document.getElementById(`prop-manual-toggle-${id}`);
     const descInput = document.getElementById(`prop-desc-${id}`);
-    const acEl = document.getElementById(`prop-desc-ac-${id}`);
     if (!typeEl) return;
     const isRealEstate = typeEl.value === 'real_estate';
+
+    // Ensure descInput is always visible (no more hidden input)
+    descInput.style.display = 'block';
 
     if (isRealEstate) {
         manualToggle.style.display = 'block';
@@ -696,95 +706,67 @@ function onPropertyTypeChange(id) {
         if (manualCb && manualCb.checked) {
             apnLabel.innerHTML = 'APN <span class="req">*</span> <em>(required for manual entry)</em>';
             document.getElementById(`prop-apn-${id}`).required = true;
-            descInput.style.display = 'block';
-            if (acEl) acEl.style.display = 'none';
         } else {
             apnLabel.innerHTML = 'APN <em>(optional)</em>';
             document.getElementById(`prop-apn-${id}`).required = false;
-            // Always keep the text input visible as fallback
-            // If autocomplete exists, show it above. If not, the text field IS the input.
-            if (acEl) {
-                descInput.style.display = 'none';
-                acEl.style.display = 'block';
-            } else {
-                descInput.style.display = 'block';
-                if (window._mapsReady) initPropertyAutocomplete(id);
-            }
+            if (window._mapsReady) initPropertyAutocomplete(id);
         }
     } else {
         apnLabel.innerHTML = 'APN / Account # <em>(optional)</em>';
         document.getElementById(`prop-apn-${id}`).required = false;
         manualToggle.style.display = 'none';
         descInput.placeholder = 'e.g. Chase Checking #xxxx1234';
-        descInput.style.display = 'block';
-        if (acEl) acEl.style.display = 'none';
     }
 }
 
 function toggleManualEntry(id) {
     const cb = document.getElementById(`prop-manual-cb-${id}`);
     const descInput = document.getElementById(`prop-desc-${id}`);
-    const acEl = document.getElementById(`prop-desc-ac-${id}`);
     const apnInput = document.getElementById(`prop-apn-${id}`);
     const apnLabel = document.getElementById(`prop-apn-label-${id}`);
+    
+    descInput.style.display = 'block';
     
     if (cb.checked) {
         // Manual mode: free text, APN required
         descInput.placeholder = 'Enter full property address (e.g. 652 Shady Ln, Santa Maria, CA 93455)';
-        if (acEl) acEl.style.display = 'none';
-        descInput.style.display = 'block';
         apnLabel.innerHTML = 'APN <span class="req">*</span> <em>(required for manual entry)</em>';
         apnInput.required = true;
     } else {
-        // Auto mode
-        descInput.style.display = 'none';
-        if (acEl) acEl.style.display = 'block';
-        else if (window._mapsReady) initPropertyAutocomplete(id);
-        
+        // Auto mode: address autocomplete, APN optional
+        descInput.placeholder = 'Enter property address (e.g. 652 Shady Ln, Santa Maria, CA 93455)';
         apnLabel.innerHTML = 'APN <em>(optional)</em>';
         apnInput.required = false;
+        if (window._mapsReady) {
+            initPropertyAutocomplete(id);
+        }
     }
 }
 
-async function initPropertyAutocomplete(id) {
+function initPropertyAutocomplete(id) {
     const input = document.getElementById(`prop-desc-${id}`);
     if (!input || !window.google?.maps) return;
     if (input.dataset.autocompleteInit) return; // already done
     input.dataset.autocompleteInit = '1';
     
     try {
-        const { PlaceAutocompleteElement } = await google.maps.importLibrary("places");
-        const ac = new PlaceAutocompleteElement({
-            componentRestrictions: { country: 'us' },
-        });
-        ac.id = `prop-desc-ac-${id}`;
-        
-        // We inject it before the manual toggle
-        const manualToggle = document.getElementById(`prop-manual-toggle-${id}`);
-        input.parentNode.insertBefore(ac, manualToggle);
-        
-        // Sync values to the hidden input
-        ac.addEventListener('gmp-placeselect', async ({ placePrediction }) => {
-            const place = placePrediction.toPlace();
-            await place.fetchFields({ fields: ['formattedAddress'] });
-            input.value = place.formattedAddress || ac.inputValue;
-        });
-        ac.addEventListener('input', (e) => {
-            input.value = e.target.inputValue || '';
+        const autocomplete = new google.maps.places.Autocomplete(input, {
+            types: ['address'],
+            componentRestrictions: { country: 'us' }
         });
         
-        // Force the display state based on the current toggle state
-        const cb = document.getElementById(`prop-manual-cb-${id}`);
-        if (cb && cb.checked) {
-            ac.style.display = 'none';
-            input.style.display = 'block';
-        } else {
-            ac.style.display = 'block';
-            input.style.display = 'none';
-        }
+        autocomplete.addListener('place_changed', () => {
+            const place = autocomplete.getPlace();
+            if (place.formatted_address) {
+                input.value = place.formatted_address;
+            } else if (place.name) {
+                input.value = place.name;
+            }
+            // Trigger change event to ensure any validation or state updates see it
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+        });
     } catch (e) {
-        console.error('Places API error:', e);
-        input.style.display = 'block'; // fallback to manual if API fails
+        console.error('Property Autocomplete error:', e);
     }
 }
 
@@ -952,77 +934,58 @@ function collectFormData() {
 
 // ================= SUBMIT =================
 async function submitForm() {
+    if (!isLoggedIn || !currentUser) {
+        alert('Please sign in or create an account to submit your trust application.');
+        window.location.href = '/login';
+        return;
+    }
+
     const data = collectFormData();
 
-    // If logged in, submit to server for admin review
-    if (isLoggedIn && currentUser) {
-        document.getElementById('loadingOverlay').style.display = 'flex';
-        document.getElementById('loadingText').textContent = 'Submitting your application…';
+    document.getElementById('loadingOverlay').style.display = 'flex';
+    document.getElementById('loadingText').textContent = 'Submitting your application…';
 
-        try {
-            const resp = await fetch('/api/submissions', {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-CSRF-Token': csrfToken(),
-                },
-                body: JSON.stringify(data),
-            });
-            const result = await resp.json();
-            document.getElementById('loadingOverlay').style.display = 'none';
+    try {
+        const resp = await fetch('/api/submissions', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': csrfToken(),
+            },
+            body: JSON.stringify(data),
+        });
+        const result = await resp.json().catch(() => ({}));
+        document.getElementById('loadingOverlay').style.display = 'none';
 
-            if (!result.success) {
-                alert('Error: ' + result.error);
-                return;
-            }
+        if (resp.status === 401) {
+            alert('Your session has expired. Please sign in again to submit your application.');
+            window.location.href = '/login';
+            return;
+        }
 
-            // Show success for submission
-            document.getElementById('formContainer').style.display = 'none';
-            document.getElementById('successPanel').style.display = 'block';
-            document.getElementById('successTitle').textContent = 'Application Submitted!';
-            document.getElementById('successMessage').textContent =
-                'Your trust application has been submitted for review. Our team will prepare your documents and notify you when they are ready.';
-            document.getElementById('downloadList').innerHTML = `
+        if (!resp.ok || !result.success) {
+            alert('Error: ' + (result.error || 'Failed to save submission'));
+            return;
+        }
+
+        // Show success for submission; PDFs are generated separately from the admin queue.
+        document.getElementById('formContainer').style.display = 'none';
+        document.getElementById('successPanel').style.display = 'block';
+        document.getElementById('successTitle').textContent = 'Application Submitted!';
+        document.getElementById('successMessage').textContent =
+            'Your trust application has been submitted for review. Our team will prepare your documents and notify you when they are ready.';
+        document.getElementById('downloadList').innerHTML = `
         <div style="text-align:center; padding:20px; background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); margin-top:16px;">
           <p style="font-size:14px; color:var(--text-muted);">📋 Submission ID: <strong>${result.submission.id}</strong></p>
           <p style="font-size:12px; color:var(--text-muted); margin-top:8px;">Submitted on ${new Date(result.submission.createdAt).toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</p>
         </div>
       `;
-            document.getElementById('successPanel').scrollIntoView({ behavior: 'smooth' });
-
-        } catch (err) {
-            document.getElementById('loadingOverlay').style.display = 'none';
-            alert('Failed to submit: ' + err.message);
-        }
-        return;
-    }
-
-    // If not logged in or admin, use legacy direct generation
-    document.getElementById('loadingOverlay').style.display = 'flex';
-    document.getElementById('loadingText').textContent = 'Generating your estate planning package…';
-
-    try {
-        const resp = await fetch('/generate', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(data),
-        });
-
-        const result = await resp.json();
-        document.getElementById('loadingOverlay').style.display = 'none';
-
-        if (!result.success) {
-            alert('Error: ' + result.error);
-            return;
-        }
-
-        document.getElementById('formContainer').style.display = 'none';
-        showSuccessPanel(result, data);
+        document.getElementById('successPanel').scrollIntoView({ behavior: 'smooth' });
 
     } catch (err) {
         document.getElementById('loadingOverlay').style.display = 'none';
-        alert('Failed to generate documents: ' + err.message);
+        alert('Failed to submit: ' + err.message);
     }
 }
 
